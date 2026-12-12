@@ -34,7 +34,6 @@ const DEFAULT_CONFIG = {
     "~/Library/Application Support/Google/Chrome",
     "~/Library/Application Support/BraveSoftware/Brave-Browser",
     "~/Library/Application Support/Comet",
-    "~/Library/Application Support/com.operasoftware.Opera",
   ],
   takeoutDirs: [
     "~/Downloads",
@@ -83,7 +82,8 @@ async function runSync(opts) {
   const awEvents = await collectActivityWatchEvents(baseUrl, since, now);
   const chromeEvents = collectChromeHistoryEvents(since, opts.browserHistoryRoots);
   const takeoutEvents = collectTakeoutEvents(since, opts.takeoutDirs);
-  const candidates = dedupeEvents([...awEvents, ...chromeEvents, ...takeoutEvents]);
+  // Filter before metadata lookups, cache writes and session creation.
+  const candidates = dedupeEvents([...awEvents, ...chromeEvents, ...takeoutEvents].filter(eligibleSource));
   const sessions = buildWatchSessions(candidates);
   const enrichedSessions = opts.metadata ? enrichSessionsWithMetadata(sessions, opts.metadataLimit, opts.privacy) : sessions.map((event) => applyPrivacy(event, opts.privacy));
   const existingByKey = opts.skipExisting ? new Map() : await existingSessionsByKey(baseUrl, bucketId, since, now);
@@ -383,14 +383,25 @@ async function collectActivityWatchEvents(baseUrl, since, now) {
   const ids = Object.keys(buckets).filter((id) => /watcher-(web|window)/.test(id));
   const out = [];
   for (const id of ids) {
+    if (/^aw-watcher-web-opera/i.test(id)) continue;
     const qs = new URLSearchParams({ start: since.toISOString(), end: now.toISOString() });
     const events = await awGet(baseUrl, `/buckets/${encodeURIComponent(id)}/events?${qs}`);
     for (const event of events) {
+      if (!eligibleSource(event)) continue;
       const normalized = eventFromActivityWatch(id, event);
       if (normalized) out.push(normalized);
     }
   }
   return out;
+}
+
+function eligibleSource(event) {
+  const text = JSON.stringify(event).normalize("NFKC");
+  return !/flirt[\W_]*agent|porn|xvideos|xnxx|xhamster|redtube|onlyfans|chaturbate|stripchat|livejasmin|fansly|sexcam|sexvideo|com\.operasoftware\.opera|(?:^|["/])opera(?: gx)?(?:["/]|$)|\s[-–—]\s*Opera(?: GX)?"/i.test(text);
+}
+
+function isOperaPath(file) {
+  return /(?:^|\/)(?:com\.operasoftware\.)?opera(?:[ ./_-]|$)/i.test(fs.realpathSync(file));
 }
 
 function collectChromeHistoryEvents(since, browserHistoryRoots) {
@@ -409,8 +420,9 @@ function findBrowserHistoryFiles(roots = DEFAULT_CONFIG.browserHistoryRoots.map(
   const files = [];
   for (const root of roots) {
     if (!fs.existsSync(root)) continue;
+    if (isOperaPath(root)) continue;
     walk(root, 4, (file) => {
-      if (path.basename(file) === "History") files.push(file);
+      if (path.basename(file) === "History" && !isOperaPath(file)) files.push(file);
     });
   }
   return files;
